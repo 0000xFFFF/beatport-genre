@@ -132,7 +132,7 @@ def main():
         if args.pretty:
             pprint(best)
         else:
-            print(best["genre"])
+            print(best)
 
     finally:
         driver.quit()
