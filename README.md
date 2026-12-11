@@ -4,6 +4,7 @@ scrape song genre from beatport
 ## Setup
 ```sh
 ./setup-venv.sh
+./patch-uc.sh
 ./install.sh
 ```
 

@@ -1,127 +1,142 @@
-#!/usr/bin/env python
-
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from difflib import SequenceMatcher
-import re
-import urllib.parse
+#!/usr/bin/env python3
 
 import argparse
+import re
+import time
+from difflib import SequenceMatcher
+from pprint import pprint
+from urllib.parse import quote
 
-# Argument parsing
-parser = argparse.ArgumentParser(description='get song genre from beatport')
-parser.add_argument('song', type=str, help="song name")
-parser.add_argument('-p', '--pretty', action='store_true', help="Pretty print output with indentation")
-args = parser.parse_args()
+import undetected_chromedriver as uc
 
-def normalize_text(s: str) -> str:
-    if not s:
-        return ""
-    s = s.lower()
-    # drop mix/version details in parentheses/brackets
-    s = re.sub(r"\(.*?\)|\[.*?\]", " ", s)
-    # collapse whitespace & strip punctuation-like clutter
-    s = re.sub(r"[^a-z0-9\s\-\&/']", " ", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.common.exceptions import TimeoutException
 
 
-def similarity(a: str, b: str) -> float:
-    return SequenceMatcher(None, normalize_text(a), normalize_text(b)).ratio()
+def normalize(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def get_genre_from_beatport(query: str, timeout: int = 15):
-    options = Options()
-    # added useragent might need to switch to undetected-chromedriver if beatport makes cloudflare harder
-    options.add_argument(
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/137.0.0.0 Safari/537.36"
+def main():
+    parser = argparse.ArgumentParser(
+        description="Get song genre from Beatport"
     )
-    
-    options.add_argument("--headless=new")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("--window-size=1280,800")
+    parser.add_argument("song", type=str, help="Song title and artist")
+    parser.add_argument(
+        "-p", "--pretty",
+        action="store_true",
+        help="Print detailed result"
+    )
+    args = parser.parse_args()
 
-    driver = webdriver.Chrome(options=options)
+    song = args.song
+    candidates = []
+
+    options = uc.ChromeOptions()
+    options.add_argument("--window-size=1400,1000")
+
+    driver = uc.Chrome(
+        options=options,
+        use_subprocess=True
+    )
 
     try:
-        q = urllib.parse.quote_plus(query)
-        url = f"https://www.beatport.com/search?q={q}"
+        url = f"https://www.beatport.com/search?q={quote(song)}"
         driver.get(url)
 
-        wait = WebDriverWait(driver, timeout)
+        row_selector = 'div[class*="Row-style__Stylized"]'
 
-        rows = wait.until(
-            EC.presence_of_all_elements_located(
-                (By.CSS_SELECTOR, '[data-testid="tracks-table-row"]')
+        try:
+            WebDriverWait(driver, 120).until(
+                EC.presence_of_element_located(
+                    (By.CSS_SELECTOR, row_selector)
+                )
             )
+        except TimeoutException:
+            print("Beatport results were not loaded.")
+            input(
+                "Complete any verification in Chrome, "
+                "then press Enter to retry..."
+            )
+
+            WebDriverWait(driver, 120).until(
+                EC.presence_of_element_located(
+                    (By.CSS_SELECTOR, row_selector)
+                )
+            )
+
+        rows = driver.find_elements(
+            By.CSS_SELECTOR,
+            row_selector
         )
 
-        candidates = []
         for row in rows:
             try:
-                title_a = row.find_element(By.CSS_SELECTOR, 'div.cell.title a[title]')
-                track_title = (title_a.get_attribute("title") or "").strip()
+                title_element = row.find_element(
+                    By.CSS_SELECTOR,
+                    'a[class*="TitleLink"]'
+                )
+                title = title_element.get_attribute("title") or ""
 
-                visible_title = title_a.text.strip() or track_title
+                artist_elements = row.find_elements(
+                    By.CSS_SELECTOR,
+                    'a[href*="/artist/"]'
+                )
+                artists = [
+                    artist.text.strip()
+                    for artist in artist_elements
+                    if artist.text.strip()
+                ]
 
-                try:
-                    artists_block = row.find_element(By.CSS_SELECTOR, 'div.cell.title .ArtistNames-sc-f2e950a1-0')
-                    artists = artists_block.text.strip()
-                except Exception:
-                    try:
-                        container_text = row.find_element(By.CSS_SELECTOR, 'div.cell.title .container').text
-                        artists = "\n".join(container_text.split("\n")[1:]).strip()
-                        if len(artists) > 200:
-                            artists = ""
-                    except Exception:
-                        artists = ""
+                genre_elements = row.find_elements(
+                    By.CSS_SELECTOR,
+                    'a[href*="/genre/"]'
+                )
+                genre = (
+                    genre_elements[0].text.strip()
+                    if genre_elements else ""
+                )
 
-                genre_a = row.find_element(By.CSS_SELECTOR, 'div.cell.bpm a[title]')
-                genre = (genre_a.get_attribute("title") or "").strip()
+                artist_text = " ".join(artists)
+                candidate_text = f"{title} {artist_text}"
 
-                candidate_string = (artists + " - " if artists else "") + visible_title
-                score = similarity(query, candidate_string)
+                score = SequenceMatcher(
+                    None,
+                    normalize(song),
+                    normalize(candidate_text)
+                ).ratio()
 
                 candidates.append({
-                    "score": score,
+                    "title": title,
+                    "artists": artists,
                     "genre": genre,
-                    "title": visible_title,
-                    "artists": artists
+                    "score": score,
                 })
-            except Exception:
-                continue
+
+            except Exception as e:
+                print(f"Skipping row: {e}")
 
         if not candidates:
-            return None
+            print("No matching tracks found.")
+            return
 
-        best = max(candidates, key=lambda x: x["score"])
-        return {
-            "genre": best["genre"],
-            "matched_title": best["title"],
-            "matched_artists": best["artists"],
-            "score": round(best["score"], 3),
-        }
+        candidates.sort(
+            key=lambda candidate: candidate["score"],
+            reverse=True
+        )
+
+        best = candidates[0]
+
+        if args.pretty:
+            pprint(best)
+        else:
+            print(best["genre"])
 
     finally:
         driver.quit()
 
 
 if __name__ == "__main__":
-    genre_info = get_genre_from_beatport(args.song)
-    if genre_info:
-        if args.pretty:
-            print(f"Genre information for: {args.song}")
-            print(f"  Matched Title  : {genre_info['matched_title']}")
-            print(f"  Matched Artists: {genre_info['matched_artists'] or 'N/A'}")
-            print(f"  Genre          : {genre_info['genre']}")
-            print(f"  Match Score    : {genre_info['score']}")
-        else:
-            print(f"'{args.song}': {genre_info}")
-    else:
-        print(f"Could not find genre for '{args.song}'.")
+    main()
